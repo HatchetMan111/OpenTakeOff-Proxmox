@@ -374,10 +374,33 @@ step_python() {
 	[ -x "$VENV/bin/python" ] || die "venv unvollstaendig: $VENV/bin/python fehlt."
 	[ -f "$BE/requirements-reading.txt" ] || die "requirements-reading.txt fehlt im Checkout (Upstream-Struktur geaendert?)."
 	c_info "pip: installiere backend/requirements.txt (dauert einige Minuten) ..."
-	UV_PYTHON_INSTALL_DIR="$UV_PYTHON_INSTALL_DIR" UV_CACHE_DIR="$UV_CACHE_DIR" \
-		timeout 3600 "$UV_BIN" pip install --python "$VENV/bin/python" \
-		-r "$BE/requirements.txt" >>"$PIP_LOG" 2>&1 ||
+	# Netzwerk-Timeout bei grossen Wheels (psycopg-binary, numpy, onnxruntime):
+	# uv bricht bei 30 s Download-Timeout ab. Live-Fund 2026-12-08. Deshalb
+	# hoeheres Timeout + ein Retry mit frischem Cache.
+	local attempt rc=1
+	for attempt in 1 2; do
+		if UV_PYTHON_INSTALL_DIR="$UV_PYTHON_INSTALL_DIR" UV_CACHE_DIR="$UV_CACHE_DIR" \
+			UV_HTTP_TIMEOUT=300 \
+			timeout 3600 "$UV_BIN" pip install --python "$VENV/bin/python" \
+			-r "$BE/requirements.txt" >>"$PIP_LOG" 2>&1; then
+			rc=0
+			break
+		fi
+		rc=$?
+		c_warn "pip-Durchlauf ${attempt} fehlgeschlagen (Exit ${rc})."
+		if grep -q "network timeout\|Network timeout\|Failed to download" "$PIP_LOG" 2>/dev/null; then
+			c_warn "Netzwerk-Timeout erkannt – Cache leeren und erneut versuchen ..."
+			rm -rf "$UV_CACHE_DIR" 2>/dev/null || true
+			sleep 5
+		else
+			break
+		fi
+	done
+	if [ "$rc" != "0" ]; then
+		c_err "pip install fehlgeschlagen (Exit ${rc}) – letzte 20 Zeilen:"
+		tail -n 20 "$PIP_LOG" >&2 2>/dev/null || true
 		die "pip install fehlgeschlagen – Log: $PIP_LOG"
+	fi
 	as_app_user "$VENV/bin/python" -c 'import sys, fastapi, uvicorn, weasyprint, rapidocr_onnxruntime; print("python", "%d.%d" % sys.version_info[:2])' ||
 		die "Python-Umgebung unbrauchbar (Import-Test fehlgeschlagen) – Log: $PIP_LOG"
 	c_ok "Python-Umgebung bereit ($("$VENV/bin/python" -V 2>&1))."
