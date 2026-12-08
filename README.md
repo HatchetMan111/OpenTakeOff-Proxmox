@@ -180,6 +180,7 @@ Häufige Ursachen:
 | Symptom | Ursache / Lösung |
 | --- | --- |
 | `pct create` scheitert mit „unable to parse … volume" | Template-Name falsch aufgelöst – `pveam list <storage>` prüfen (Installer nutzt `grep -oE`, nicht `$NF`). |
+| `--force --id <ID>` will einen fremden Container löschen | Seit v1.0.4 prüft der Installer vor **jeder** Löschung (`--force`, `--uninstall`, `--update`, Aufräumen nach Fehler) den Hostnamen in der CT-Config. Gehört der Container nicht zu OpenTakeoff, bricht er ab und nennt den gefundenen Namen. |
 | `pct create`: „CT <ID> already exists" | Die ID war belegt (auch von einem anderen Node oder gestoppt). Behoben in v1.0.3: `find_free_id` liest zusätzlich `/etc/pve/lxc` und `/etc/pve/qemu-server`, und vor `pct create` prüft der Installer die ID erneut. |
 | `pct create`: „lvm name 'vztmpl/…' contains illegal characters" | Der Template-Storage war der rootfs-Storage. LVM-Thin/Dir-Rootfs können keine Templates halten – sie liegen auf einem Storage mit Content `vztmpl` (meist `local`). Behoben in v1.0.1: der Installer ermittelt beide Storages getrennt (`pvesm status --content vztmpl`). |
 | Storage wird mit „0.0 GB frei" gemeldet | PVE 9 schreibt `145.00 GiB  7.64%` (Prozent klebt am Wert). Behoben in v1.0.3: der Parser erkennt alle drei `pvesm status`-Formate (PVE 9 mit `%`, PVE 8 ohne, reine Bytes) und rechnet mit `LC_ALL=C`. |

@@ -46,7 +46,7 @@ set -Eeuo pipefail
 # ----------------------------------------------------------------- Variablen
 APP_ID="opentakeoff"                # Dienstname, Systemuser, Installer-Dateiname
 APP_TITLE="OpenTakeoff"
-APP_VERSION_INSTALLER="1.0.3"       # Version dieses Installers
+APP_VERSION_INSTALLER="1.0.4"       # Version dieses Installers
 CT_HOSTNAME="opentakeoff"           # Name des Containers
 SERVICE_NAME="opentakeoff"
 
@@ -373,6 +373,19 @@ find_free_id() {
 
 ct_exists() { pct status "$1" >/dev/null 2>&1; }
 ct_is_running() { [ "$(pct status "$1" 2>/dev/null | awk '{print $2}')" = "running" ]; }
+
+# Gehoert der Container zu OpenTakeoff? Geprueft wird der Hostname in der
+# CT-Config (unser Installer setzt ihn immer auf $CT_HOSTNAME). Grund: der
+# Installer darf NIEMALS einen fremden Container loeschen - nach dem Live-Vorfall
+# vom 2026-12-08 (CT 106 wurde durch ein fehlerhaftes Aufraeumen zerstoert)
+# laeuft JEDE Loeschung ueber diese Pruefung.
+ct_is_ours() {
+	local id="$1" hn
+	[ -n "$id" ] || return 1
+	ct_exists "$id" || return 1
+	hn="$(pct config "$id" 2>/dev/null | awk -F': *' '/^hostname:/ {print $2; exit}')"
+	[ "$hn" = "$CT_HOSTNAME" ] || [ "$hn" = "$APP_ID" ]
+}
 
 # Container anhand des Namens finden. `pct list`-Spalten variieren (Lock-Spalte
 # meist leer) -> Name steht IMMER zuletzt. Fallback: hostname aus der CT-Config.
@@ -823,6 +836,10 @@ step_resolve() {
 	ok "OpenTakeoff ${APP_REF} (Commit: ${APP_COMMIT:0:12})."
 	if [ "$MODE" = "update" ]; then
 		CTID="$(locate_ct)"
+		if ! ct_is_ours "$CTID"; then
+			err "Container $CTID gehoert NICHT zu OpenTakeoff (Hostname: $(pct config "$CTID" 2>/dev/null | awk -F': *' '/^hostname:/ {print $2; exit}' || echo unbekannt))."
+			die "Update abgebrochen – falscher Container."
+		fi
 		ok "Ziel-Container: ${CTID}"
 		return 0
 	fi
@@ -830,6 +847,14 @@ step_resolve() {
 		if ct_exists "$FORCE_ID"; then
 			if [ "$FORCE" != "1" ]; then
 				die "Container $FORCE_ID existiert bereits – '--force' zum Ersetzen oder '--update' zum Aktualisieren."
+			fi
+			# Schutz: eine fremde ID niemals ueberschreiben.
+			if ! ct_is_ours "$FORCE_ID"; then
+				err "Container $FORCE_ID gehoert NICHT zu OpenTakeoff (Hostname: $(pct config "$FORCE_ID" 2>/dev/null | awk -F': *' '/^hostname:/ {print $2; exit}' || echo unbekannt))."
+				err "Der Installer loescht grundsaetzlich keine fremden Container."
+				err "Entweder eine freie ID waehlen (ohne --id) oder den Container bewusst selbst entfernen:"
+				err "  pct destroy $FORCE_ID --purge"
+				die "Container $FORCE_ID wurde nicht angetastet."
 			fi
 			warn "Container $FORCE_ID wird geloescht (--force) – alle Daten gehen verloren."
 			confirm "Container $FORCE_ID wirklich loeschen?" || die "Abgebrochen."
@@ -927,7 +952,7 @@ step_create() {
 		# Aufgeraeumt wird nur, was nachweislich dieser Lauf erzeugt hat:
 		# pct create hat den Container mit UNSEREM Hostnamen angelegt und wir
 		# haben bestaetigt, dass die ID davor frei war (siehe oben).
-		if ct_exists "$CTID" && [ "$(pct config "$CTID" 2>/dev/null | awk '/^hostname:/ {print $2}')" = "$CT_HOSTNAME" ]; then
+		if ct_is_ours "$CTID"; then
 			warn "Raeume von diesem Lauf angelegten Container ${CTID} auf ..."
 			pct stop "$CTID" >/dev/null 2>&1 || true
 			pct destroy "$CTID" --purge 2>/dev/null || pct destroy "$CTID" 2>/dev/null ||
@@ -1140,6 +1165,11 @@ do_update() {
 
 do_uninstall() {
 	CTID="$(locate_ct)"
+	if ! ct_is_ours "$CTID"; then
+		err "Container $CTID gehoert NICHT zu OpenTakeoff (Hostname: $(pct config "$CTID" 2>/dev/null | awk -F': *' '/^hostname:/ {print $2; exit}' || echo unbekannt))."
+		err "Der Installer loescht grundsaetzlich keine fremden Container."
+		die "Container $CTID wurde nicht angetastet."
+	fi
 	printf 'Container %s (%s) wird mit allen Daten geloescht.\n' "$CTID" "$CT_HOSTNAME"
 	confirm "Wirklich loeschen?" || die "Abgebrochen."
 	pct stop "$CTID" >/dev/null 2>&1 || true

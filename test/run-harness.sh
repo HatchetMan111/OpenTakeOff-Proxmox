@@ -479,6 +479,31 @@ run_installer
 ASSERT "Diagnose nennt den fehlenden Content" "Content 'vztmpl'"
 
 printf '\n\033[1m== Regressionen: fremde CTs / ID-Vergabe (Live 2026-12-08) ==\033[0m\n'
+# --force --id auf einen FREMDEN Container darf ihn nicht loeschen.
+reset_state
+echo 101 >>"$STATE/created"; echo 101 >>"$STATE/started"
+printf 'hostname: fremder-container\n' >"$STATE/pveconf-101"
+run_installer --id 101 --force --yes
+[ "$RC" != "0" ] && ok "--force auf fremden CT bricht ab" || bad "--force auf fremden CT lief durch"
+ASSERT "Abbruch nennt den Fremd-Hostnamen" "fremder-container"
+ASSERT_NOT "fremder CT wird bei --force NICHT geloescht" "pct destroy 101" "$CALLS"
+
+# --uninstall --id auf einen fremden Container ebenfalls nicht.
+reset_state
+echo 101 >>"$STATE/created"; echo 101 >>"$STATE/started"
+printf 'hostname: fremder-container\n' >"$STATE/pveconf-101"
+run_installer --id 101 --uninstall --yes
+[ "$RC" != "0" ] && ok "--uninstall auf fremden CT bricht ab" || bad "--uninstall auf fremden CT lief durch"
+ASSERT_NOT "fremder CT wird bei --uninstall NICHT geloescht" "pct destroy 101" "$CALLS"
+
+# --update --id auf einen fremden Container ebenfalls nicht.
+reset_state
+echo 101 >>"$STATE/created"; echo 101 >>"$STATE/started"
+printf 'hostname: fremder-container\n' >"$STATE/pveconf-101"
+run_installer --id 101 --update
+[ "$RC" != "0" ] && ok "--update auf fremden CT bricht ab" || bad "--update auf fremden CT lief durch"
+ASSERT "Update-Abbruch nennt den Grund" "falscher Container"
+
 # Belegt, aber NICHT in pct list/qm list (nur als /etc/pve/lxc/106.conf vorhanden).
 # Live: find_free_id meldete 106 als frei, pct create brach ab, der Aufraeum-Code
 # loeschte anschliessend einen fremden Container.
@@ -554,6 +579,7 @@ VMID Status Name
 101 running opentakeoff
 EOF
 : >"$STATE/created"; echo 101 >"$STATE/created"; echo 101 >"$STATE/started"
+printf 'hostname: opentakeoff\n' >"$STATE/pveconf-101"
 run_installer --update
 [ "$RC" = "0" ] && ok "--update laeuft durch" || bad "--update endet mit $RC"
 ASSERT "Update meldet den Modus" "update"
@@ -595,6 +621,7 @@ VMID Status Name
 101 running opentakeoff
 EOF
 : >"$STATE/started"; echo 101 >"$STATE/started"
+printf 'hostname: opentakeoff\n' >"$STATE/pveconf-101"
 run_installer --uninstall --yes
 [ "$RC" = "0" ] && ok "--uninstall --yes loescht" || bad "--uninstall --yes endet mit $RC"
 CALLED "Container wird zerstoert" "pct destroy 101"
