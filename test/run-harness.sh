@@ -127,6 +127,12 @@ create)
 		echo "sync_wait: Failed to spawn" >&2
 		exit 0     # Live-Grube: pct create meldet trotzdem Exit 0
 	fi
+	if [ "${FAIL_CREATE_PARTIAL:-0}" = "1" ]; then
+		# Live-Fall ProxSmartHome: pct create bricht ab, die CT-Config bleibt.
+		echo "$2" >>"$state/created"
+		echo "lvm name 'vztmpl/x.tar.zst' contains illegal characters" >&2
+		exit 1
+	fi
 	echo "$2" >>"$state/created"
 	echo "$2" >>"$state/started"
 	echo "$2" >"$state/last-args"
@@ -461,6 +467,13 @@ run_installer
 ASSERT "Diagnose nennt den fehlenden Content" "Content 'vztmpl'"
 
 printf '\n\033[1m== Fehlerpfade ==\033[0m\n'
+reset_state
+FAIL_CREATE_PARTIAL=1 run_installer
+[ "$RC" != "0" ] && ok "pct-create-Abbruch wird erkannt" || bad "pct-create-Abbruch als Erfolg gemeldet"
+# Nach einem gescheiterten pct create darf keine halbe Config liegenbleiben.
+ASSERT "Aufraeumen wird angekuendigt" "unvollstaendigen Container"
+CALLED "halb angelegter Container wird entfernt" "pct destroy 102"
+
 reset_state
 FAIL_SPAWN=1 run_installer
 [ "$RC" != "0" ] && ok "Nicht startender Container wird erkannt" || bad "Gestoppter Container als Erfolg gemeldet"

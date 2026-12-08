@@ -881,7 +881,19 @@ step_create() {
 		fi
 	fi
 	info "pct create ${CTID} (${CORES} vCPU, ${MEMORY} MB RAM, ${DISK} GB Disk, ${STORAGE}) ..."
-	pct create "${pct_args[@]}" || die "pct create fehlgeschlagen (Template ${tpl}, rootfs ${STORAGE})."
+	if ! pct create "${pct_args[@]}"; then
+		# Ein gescheitertes pct create kann eine halbe CT-Config hinterlassen
+		# (Live-Fall: rootfs-Volume blieb angelegt). Dann ist ein erneuter Lauf
+		# mit derselben ID blockiert - deshalb hier aufraeumen.
+		err "pct create fehlgeschlagen (Template ${tpl}, rootfs ${STORAGE})."
+		if ct_exists "$CTID"; then
+			warn "Raeume unvollstaendigen Container ${CTID} auf ..."
+			pct stop "$CTID" >/dev/null 2>&1 || true
+			pct destroy "$CTID" --purge 2>/dev/null || pct destroy "$CTID" 2>/dev/null ||
+				warn "Konnte ${CTID} nicht aufraeumen - bitte manuell: pct destroy ${CTID} --purge"
+		fi
+		die "Container ${CTID} wurde nicht angelegt."
+	fi
 	ok "Container ${CTID} angelegt."
 
 	# pct create --start kann bei Spawn-Fehler trotzdem Exit 0 liefern (arm64-Grube):
