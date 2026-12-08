@@ -46,7 +46,7 @@ set -Eeuo pipefail
 # ----------------------------------------------------------------- Variablen
 APP_ID="opentakeoff"                # Dienstname, Systemuser, Installer-Dateiname
 APP_TITLE="OpenTakeoff"
-APP_VERSION_INSTALLER="1.0.1"       # Version dieses Installers
+APP_VERSION_INSTALLER="1.0.2"       # Version dieses Installers
 CT_HOSTNAME="opentakeoff"           # Name des Containers
 SERVICE_NAME="opentakeoff"
 
