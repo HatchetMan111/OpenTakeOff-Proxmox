@@ -138,7 +138,7 @@ on_error() {
 	c_err ""
 	c_err "Naechste Schritte:"
 	c_err "  1) Installer auf dem Host erneut ausfuehren (idempotent), optional mit Trace:"
-	c_err "     OPENTAKEOFF_TRACE=1 bash -c \"\$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/OpenTakeoff-Proxmox/main/install/opentakeoff.sh)\""
+	c_err "     OPENTAKEOFF_TRACE=1 bash -c \"\$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/OpenTakeOff-Proxmox/main/install/opentakeoff.sh)\""
 	c_err "  2) Logs: $LOG_FILE, $APT_LOG, $PIP_LOG, $NPM_LOG, $BUILD_LOG, $GIT_LOG"
 	exit "$code"
 }

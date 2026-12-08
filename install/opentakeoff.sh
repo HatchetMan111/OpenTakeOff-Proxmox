@@ -12,7 +12,7 @@
 #    Web-UI:   http://<CT-IP>:8080  (nginx: Basic Auth + Reverse-Proxy)
 #
 #  Einzeiler (auf dem Proxmox-Host als root):
-#    bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/OpenTakeoff-Proxmox/main/install/opentakeoff.sh)"
+#    bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/OpenTakeOff-Proxmox/main/install/opentakeoff.sh)"
 #
 #  Optionen:
 #    --id <CTID>          Container-ID (Standard: naechste freie ID)
@@ -37,7 +37,7 @@
 #    --help               Hilfe anzeigen
 #
 #  Volles Trace (jeder Befehl) bei Installationsproblemen:
-#    OPENTAKEOFF_TRACE=1 bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/OpenTakeoff-Proxmox/main/install/opentakeoff.sh)"
+#    OPENTAKEOFF_TRACE=1 bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/OpenTakeOff-Proxmox/main/install/opentakeoff.sh)"
 #    -> Trace: /tmp/opentakeoff-trace.log (Host) und /root/opentakeoff-trace.log (Container)
 # =============================================================================
 
@@ -51,13 +51,13 @@ CT_HOSTNAME="opentakeoff"           # Name des Containers
 SERVICE_NAME="opentakeoff"
 
 # Dieses Repo (Installer + Deploy-Dateien)
-REPO_SLUG="HatchetMan111/OpenTakeoff-Proxmox"
+REPO_SLUG="HatchetMan111/OpenTakeOff-Proxmox"
 REPO_RAW="https://raw.githubusercontent.com/${REPO_SLUG}"
 REPO_URL="https://github.com/${REPO_SLUG}"
 BRANCH="main"
 # Einziger Ort, an dem der Einzeiler steht (single-quoted, damit er 1:1 gedruckt wird).
 # shellcheck disable=SC2016
-ONE_LINER='bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/OpenTakeoff-Proxmox/main/install/opentakeoff.sh)"'
+ONE_LINER='bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/OpenTakeOff-Proxmox/main/install/opentakeoff.sh)"'
 
 # Upstream: OpenTakeoff, gepinnt auf ein Release (Tag -> Commit).
 UPSTREAM_SLUG="Kentucky-ai/opentakeoff"

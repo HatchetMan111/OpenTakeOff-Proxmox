@@ -20,7 +20,7 @@ Der Installer packt die Web-Variante davon in einen Container:
 Auf dem **Proxmox-Host als root**:
 
 ```bash
-bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/OpenTakeoff-Proxmox/main/install/opentakeoff.sh)"
+bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/OpenTakeOff-Proxmox/main/install/opentakeoff.sh)"
 ```
 
 Das Skript
@@ -88,7 +88,7 @@ sind `enabled`, der Dienst hat `Restart=always`.
 ### Update
 
 ```bash
-bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/OpenTakeoff-Proxmox/main/install/opentakeoff.sh)" --update
+bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/OpenTakeOff-Proxmox/main/install/opentakeoff.sh)" --update
 ```
 
 Das lädt den Installer-Stand neu, tauscht den Quellbaum gegen den gepinnten Commit, baut das
@@ -104,7 +104,7 @@ bash -c "$(wget -qLO - …/install/opentakeoff.sh)" --update --app-version lates
 ### Deinstallation
 
 ```bash
-bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/OpenTakeoff-Proxmox/main/install/opentakeoff.sh)" --uninstall
+bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/OpenTakeOff-Proxmox/main/install/opentakeoff.sh)" --uninstall
 ```
 
 Löscht den Container samt Daten (fragt nach; mit `--yes` ohne Rückfrage).
@@ -170,7 +170,7 @@ Aufrufer-Stack, Setup-Log, `journalctl`-Auszug, apt/pip/npm/build-Logs.
 Volles Trace (jeder Befehl):
 
 ```bash
-OPENTAKEOFF_TRACE=1 bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/OpenTakeoff-Proxmox/main/install/opentakeoff.sh)"
+OPENTAKEOFF_TRACE=1 bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/OpenTakeOff-Proxmox/main/install/opentakeoff.sh)"
 # Host:      /tmp/opentakeoff-install.log
 # Container: /root/opentakeoff-trace.log
 ```
