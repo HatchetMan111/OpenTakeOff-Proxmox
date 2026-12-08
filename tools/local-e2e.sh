@@ -326,10 +326,19 @@ case "$DIRPERM" in
 *00) fail "Verzeichnis $HTPDIR ist fuer andere gesperrt ($DIRPERM) – nginx (www-data) kann die Auth-Datei nicht lesen." ;;
 *) pass "Auth-Verzeichnis durchquerbar ($DIRPERM)" ;;
 esac
+# Gruppen-Bit (mittlere Stelle) muss lesbar sein: 0640 root:www-data ist
+# korrekt, weil nginx in der Gruppe www-data laeuft. Welt-Lesbarkeit (0644)
+# ist NICHT noetig - und wegen der Secrets auch nicht gewuenscht.
 case "$FILEPERM" in
-*4|*5|*6|*7) pass "Auth-Datei lesbar fuer Dritte ($FILEPERM)" ;;
-*) fail "Auth-Datei nicht lesbar ($FILEPERM) – nginx wuerde 500 liefern." ;;
+?4?|?5?|?6?|?7?) pass "Auth-Datei fuer die Gruppe lesbar ($FILEPERM)" ;;
+*) fail "Auth-Datei nicht gruppenlesbar ($FILEPERM) – nginx (www-data) wuerde 500 liefern." ;;
 esac
+# Gruppen-Zuordnung pruefen, wenn www-data existiert (im Sandbox-Harness nicht).
+if getent group www-data >/dev/null 2>&1; then
+	GRP="$(stat -c '%G' "$HTP")"
+	[ "$GRP" = "www-data" ] && pass "Auth-Datei gehoert der Gruppe www-data" ||
+		fail "Auth-Datei gehoert Gruppe '$GRP' statt www-data."
+fi
 grep -q "^${AUTH_USER}:" "$HTP" && pass "Auth-Datei enthaelt den Benutzer $AUTH_USER" || fail "Auth-Datei ohne Benutzer $AUTH_USER."
 # Datei muss AUSSERHALB des 0700-Konfigverzeichnisses liegen
 case "$HTP" in
