@@ -115,7 +115,12 @@ status)
 config)
 	id="$2"
 	exists "$id" || { echo "CT $id does not exist" >&2; exit 1; }
-	awk -v i="$id" '$1 == i {print "hostname: " $NF}' "$state/pctlist" 2>/dev/null || true
+	# Fremde Container (in pveconf-Fixture) haben einen anderen Hostnamen.
+	if [ -f "$state/pveconf-$id" ]; then
+		cat "$state/pveconf-$id"
+	else
+		awk -v i="$id" '$1 == i {print "hostname: " $NF}' "$state/pctlist" 2>/dev/null || true
+	fi
 	echo "memory: ${MOCK_MEMORY:-4096}"
 	echo "onboot: 1"
 	echo "net0: name=eth0,bridge=vmbr0,ip=dhcp,firewall=0"
@@ -126,6 +131,13 @@ create)
 	if [ "${FAIL_SPAWN:-0}" = "1" ]; then
 		echo "sync_wait: Failed to spawn" >&2
 		exit 0     # Live-Grube: pct create meldet trotzdem Exit 0
+	fi
+	if [ "${FAIL_AFTER_CREATE:-0}" = "1" ]; then
+		echo "$2" >>"$state/created"
+		echo "$2" >>"$state/started"
+		printf 'hostname: %s\n' "${MOCK_CT_NAME:-opentakeoff}" >"$state/pveconf-$2"
+		echo "volume activation failed" >&2
+		exit 1
 	fi
 	if [ "${FAIL_CREATE_PARTIAL:-0}" = "1" ]; then
 		# Live-Fall ProxSmartHome: pct create bricht ab, die CT-Config bleibt.
@@ -466,13 +478,59 @@ run_installer
 [ "$RC" != "0" ] && ok "Fehlender vztmpl-Storage wird erkannt" || bad "Fehlender vztmpl-Storage als Erfolg gemeldet"
 ASSERT "Diagnose nennt den fehlenden Content" "Content 'vztmpl'"
 
+printf '\n\033[1m== Regressionen: fremde CTs / ID-Vergabe (Live 2026-12-08) ==\033[0m\n'
+# Belegt, aber NICHT in pct list/qm list (nur als /etc/pve/lxc/106.conf vorhanden).
+# Live: find_free_id meldete 106 als frei, pct create brach ab, der Aufraeum-Code
+# loeschte anschliessend einen fremden Container.
+reset_state
+# Kein bestehender OpenTakeoff-Container (sonst bricht step_resolve vorher ab).
+cat >"$STATE/pctlist" <<'PCL'
+VMID Status Name
+100 running other-container
+PCL
+mkdir -p "$PVE_MARKER/lxc" "$PVE_MARKER/qemu-server"
+: >"$PVE_MARKER/lxc/101.conf"
+: >"$PVE_MARKER/lxc/106.conf"
+: >"$PVE_MARKER/qemu-server/107.conf"
+run_installer
+[ "$RC" = "0" ] && ok "Installation laeuft mit belegten Cluster-IDs" || bad "Installation endet mit $RC"
+ASSERT "belegte Cluster-IDs (101/106/107) werden uebersprungen" "Neuer Container: 102"
+
+# ID ist beim finalen Check belegt (Race: jemand anderes legt sie an) ->
+# Abbruch VOR pct create und KEIN destroy.
+reset_state
+# create-Objekt existiert (ct_exists true), aber mit FREMDEM Hostnamen.
+echo 102 >>"$STATE/created"
+printf 'hostname: fremder-container\n' >"$STATE/pveconf-102"
+cat >>"$STATE/pctlist" <<'RACE'
+102 running fremder-container
+RACE
+run_installer --id 102
+[ "$RC" != "0" ] && ok "belegte ID bricht ab" || bad "belegte ID als Erfolg gemeldet"
+ASSERT "Abbruch nennt die belegte ID" "--force"
+ASSERT_NOT "fremder Container wird NICHT geloescht" "pct destroy 102" "$CALLS"
+
 printf '\n\033[1m== Fehlerpfade ==\033[0m\n'
 reset_state
 FAIL_CREATE_PARTIAL=1 run_installer
 [ "$RC" != "0" ] && ok "pct-create-Abbruch wird erkannt" || bad "pct-create-Abbruch als Erfolg gemeldet"
-# Nach einem gescheiterten pct create darf keine halbe Config liegenbleiben.
-ASSERT "Aufraeumen wird angekuendigt" "unvollstaendigen Container"
-CALLED "halb angelegter Container wird entfernt" "pct destroy 102"
+# Der Mock legt bei FAIL_CREATE_PARTIAL keine Config an -> nichts zu loeschen.
+ASSERT_NOT "Abbruch ohne fremden Container zu loeschen" "pct destroy 102" "$CALLS"
+
+# Von DIESEM Lauf angelegt (richtiger Hostname) + Fehler -> aufraeumen ist ok.
+reset_state
+FAIL_AFTER_CREATE=1 run_installer
+[ "$RC" != "0" ] && ok "Abbruch nach pct create wird erkannt" || bad "Abbruch nach create als Erfolg"
+ASSERT "Aufraeumen wird angekuendigt" "von diesem Lauf angelegten Container"
+CALLED "eigener Container wird entfernt" "pct destroy 102"
+
+# FEHLERFALL aus dem Live-Lauf: Container existiert, gehoert aber NICHT uns.
+# Der Aufraeum-Code darf ihn unter keinen Umstaenden loeschen.
+reset_state
+FAIL_AFTER_CREATE=1 MOCK_CT_NAME=fremder-container run_installer
+[ "$RC" != "0" ] && ok "Abbruch wird erkannt (fremder CT)" || bad "Abbruch als Erfolg gemeldet"
+ASSERT "fremder CT wird ausdruecklich geschont" "gehoert nicht zu diesem Lauf"
+ASSERT_NOT "fremder CT wird NICHT geloescht" "pct destroy 102" "$CALLS"
 
 reset_state
 FAIL_SPAWN=1 run_installer

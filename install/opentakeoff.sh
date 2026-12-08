@@ -46,7 +46,7 @@ set -Eeuo pipefail
 # ----------------------------------------------------------------- Variablen
 APP_ID="opentakeoff"                # Dienstname, Systemuser, Installer-Dateiname
 APP_TITLE="OpenTakeoff"
-APP_VERSION_INSTALLER="1.0.2"       # Version dieses Installers
+APP_VERSION_INSTALLER="1.0.3"       # Version dieses Installers
 CT_HOSTNAME="opentakeoff"           # Name des Containers
 SERVICE_NAME="opentakeoff"
 
@@ -348,8 +348,20 @@ host_arch() {
 
 # Naechste freie ID – CT- und VM-IDs teilen sich einen Nummernkreis.
 find_free_id() {
+	# ALLE belegten IDs sammeln. `pct list`/`qm list` zeigen nur den lokalen
+	# Node; deshalb zusaetzlich das Cluster-Verzeichnis /etc/pve/{lxc,qemu-server}
+	# lesen (dort liegt jede Config als <ID>.conf, auch von anderen Nodes).
+	# Live-Fund 2026-12-08: trotz belegter CT 106 wurde 106 als "frei"
+	# gemeldet -> pct create brach mit "already exists" ab.
 	local used id
-	used="$( { pct list 2>/dev/null | awk 'NR>1 {print $1}'; qm list 2>/dev/null | awk 'NR>1 {print $1}'; } | sort -u || true)"
+	used="$(
+		{
+			pct list 2>/dev/null | awk 'NR>1 {print $1}'
+			qm list 2>/dev/null | awk 'NR>1 {print $1}'
+			ls -1 "${OPENTAKEOFF_PVE_DIR:-/etc/pve}/lxc" 2>/dev/null | sed -n 's/^\([0-9]\+\)\.conf$/\1/p'
+			ls -1 "${OPENTAKEOFF_PVE_DIR:-/etc/pve}/qemu-server" 2>/dev/null | sed -n 's/^\([0-9]\+\)\.conf$/\1/p'
+		} | grep -E '^[0-9]+$' | sort -u || true
+	)"
 	for id in $(seq 100 999999); do
 		if ! grep -qx "$id" <<<"$used"; then
 			echo "$id"
@@ -581,28 +593,29 @@ provide_template() {
 # ----------------------------------------------------------------- Storage-Wahl
 # "Name Typ Verfuegbar(GB)" aller AKTIVEN Storages mit rootfs-Content.
 #
-# `pvesm status`-Formate unterscheiden sich zwischen PVE-Versionen:
-#   PVE 8: "157.00 GiB"  (Zahl + Einheit = 2 Felder)
-#   PVE 9: "157.00 GiB  7.64"  (zusaetzliche %-Spalte am Ende)
-#   alt:   Bytes als eine Zahl
-# Deshalb wird von HINTEN gelesen: die Prozent-Spalte (reine Zahl ohne Einheit
-# direkt nach einer Groesse) wird verworfen, dann Groesse + Einheit gepaart.
-# Live-Fund ProxSmartHome (PVE 9.1): der alte Parser las "7.64" (%) als
-# Available -> "local-lvm (lvmthin, 0.0 GB frei)".
+# `pvesm status`-Formate (alle drei muessen funktionieren):
+#   PVE 9:  "  145.00 GiB    7.64%"   -> Groesse = 2 Felder, % klebt am Wert
+#   PVE 8:  "  145.00 GiB"            -> Groesse = 2 Felder, kein %
+#   alt:    "  155692564480"           -> Bytes in EINEM Feld
+#
+# Strategie: die Felder von hinten durchgehen und das erste Paar finden, das
+# wie "ZAHL EINHEIT" aussieht; ein %-Feld wird uebersprungen. Findet sich kein
+# solches Paar, gilt das letzte Feld (ohne %) als Byte-Wert.
+# Live-Fund ProxSmartHome (PVE 9.1): "145.00 GiB 7.64%" wurde vorher als
+# 0.0 GB gelesen, weil die Einheit nicht mehr allein stand.
 storage_table() {
 	local raw
 	raw="$(pvesm status --content rootdir 2>/dev/null || true)"
 	[ -n "$raw" ] || return 0
-	# LC_ALL=C: awk muss den Punkt als Dezimaltrenner ausgeben, sonst liefert
-	# ein deutsches Locale "145,0" und `sort -k2,2n` vergleicht das als Text
-	# (dann gewinnt der kleinere Wert) -> falscher Storage.
+	# LC_ALL=C: der Punkt muss Dezimaltrenner sein, sonst liefert ein deutsches
+	# Locale "145,0" und `sort -k2,2n` vergleicht als Text -> falscher Storage.
 	LC_ALL=C awk '
 		function to_gb(v,  u, n) {
 			n = v + 0
 			u = v
 			gsub(/[0-9.,]/, "", u)
 			u = toupper(u)
-			if (u == "") return n / 1073741824      # klassische Ausgabe: Bytes
+			if (u == "") return n / 1073741824      # reine Bytes
 			if (u ~ /^K/) return n / 1048576
 			if (u ~ /^M/) return n / 1024
 			if (u ~ /^G/) return n
@@ -610,24 +623,41 @@ storage_table() {
 			if (u ~ /^P/) return n / 1048576
 			return n / 1073741824
 		}
+		# Ist Feld i eine Groesse MIT Einheit ("145.00GiB")?
+		function glued(i,   f, u) {
+			f = $i
+			if (f !~ /^[0-9]+([.][0-9]+)?[KMGTPE]i?B?$/) return 0
+			return 1
+		}
+		function is_unit(i,  f) {
+			f = $i
+			return (f ~ /^[KMGTPE]i?B?$/)
+		}
+		function is_num(i,  f) {
+			f = $i
+			return (f ~ /^[0-9]+([.][0-9]+)?$/)
+		}
 		NR == 1 { next }
+		$1 == "Name" { next }
 		NF >= 3 && $3 == "active" {
-			# Von hinten lesen:
-			#  - steht an $(NF-1) eine EINHEIT, ist $NF die Prozent-Spalte (PVE 9)
-			#  - steht an $(NF-1) eine ZAHL und an $NF eine Einheit, ist alles normal
+			val = ""
+			# Groesse von hinten bestimmen. Drei Formen:
+			#   a) "... 60.00 GiB 40.00"   (% als eigene Spalte: Einheit steht VOR der Zahl)
+			#   b) "... 60.00 GiB  7.64%"  (% klebt am Wert)
+			#   c) "... 60.00 GiB"         (PVE 8)
 			nf = NF
-			if ($(NF - 1) ~ /^[KMGTPE]i?B?$/ && $NF ~ /^[0-9]+([.,][0-9]+)?$/) {
-				nf = NF - 1          # "GiB" + "7.64" (%) -> Groesse endet bei NF-1
+			if ($nf ~ /%$/) { nf-- }                       # b) Prozentfeld abstreifen
+			if (nf >= 2 && is_unit(nf) && is_num(nf - 1)) {
+				val = $(nf - 1) $nf                    # c)/b) Zahl + Einheit
+			} else if (nf >= 3 && is_num(nf) && is_unit(nf - 1) && is_num(nf - 2)) {
+				val = $(nf - 2) $(nf - 1)              # a) Zahl + Einheit, % dahinter
+			} else if (nf >= 1 && glued(nf)) {
+				val = $nf                              # "60.00GiB" zusammengeklebt
+			} else if (nf >= 1 && is_num(nf)) {
+				val = $nf                              # reine Bytes
 			}
-			unit = $nf
-			if (unit ~ /^[KMGTPE]i?B?$/) {          # "157.00" + "GiB"
-				v = $(nf - 1) unit
-			} else {                                 # "157.00GiB" oder reine Bytes
-				v = unit
-				# "%"-Rest einer zusammengeklebten Spalte abschneiden
-				sub(/[^0-9.,KMGTPEiB]+$/, "", v)
-			}
-			printf "%s %s %.1f\n", $1, $2, to_gb(v)
+			if (val == "") next
+			printf "%s %s %.1f\n", $1, $2, to_gb(val)
 		}
 	' <<<"$raw"
 }
@@ -880,17 +910,30 @@ step_create() {
 			pct_args+=(--net0 "name=eth0,bridge=${BRIDGE},ip=dhcp,firewall=0")
 		fi
 	fi
+	# Letzte Absicherung: die ID MUSS frei sein. find_free_id kann daneben
+	# liegen (parallele Anlage, gelockte CTs, anderes Node) - dann bricht der
+	# Lauf VOR pct create ab, statt in eine bestehende ID zu schreiben.
+	if ct_exists "$CTID"; then
+		err "Container ${CTID} existiert bereits (waehrend des Laufs angelegt?)."
+		err "Bitte eine andere ID waehlen: ${ONE_LINER} --id <NEU>"
+		die "Container-ID ${CTID} ist belegt."
+	fi
 	info "pct create ${CTID} (${CORES} vCPU, ${MEMORY} MB RAM, ${DISK} GB Disk, ${STORAGE}) ..."
 	if ! pct create "${pct_args[@]}"; then
-		# Ein gescheitertes pct create kann eine halbe CT-Config hinterlassen
-		# (Live-Fall: rootfs-Volume blieb angelegt). Dann ist ein erneuter Lauf
-		# mit derselben ID blockiert - deshalb hier aufraeumen.
 		err "pct create fehlgeschlagen (Template ${tpl}, rootfs ${STORAGE})."
-		if ct_exists "$CTID"; then
-			warn "Raeume unvollstaendigen Container ${CTID} auf ..."
+		# NIEMALS blind loeschen: existierte der Container schon VOR pct create,
+		# gehoert er jemand anderem (Live-Fall 2026-12-08: CT 106 wurde
+		# geloescht, obwohl pct create ihn gar nicht angelegt hatte).
+		# Aufgeraeumt wird nur, was nachweislich dieser Lauf erzeugt hat:
+		# pct create hat den Container mit UNSEREM Hostnamen angelegt und wir
+		# haben bestaetigt, dass die ID davor frei war (siehe oben).
+		if ct_exists "$CTID" && [ "$(pct config "$CTID" 2>/dev/null | awk '/^hostname:/ {print $2}')" = "$CT_HOSTNAME" ]; then
+			warn "Raeume von diesem Lauf angelegten Container ${CTID} auf ..."
 			pct stop "$CTID" >/dev/null 2>&1 || true
 			pct destroy "$CTID" --purge 2>/dev/null || pct destroy "$CTID" 2>/dev/null ||
 				warn "Konnte ${CTID} nicht aufraeumen - bitte manuell: pct destroy ${CTID} --purge"
+		else
+			warn "Container ${CTID} gehoert nicht zu diesem Lauf - wird NICHT geloescht."
 		fi
 		die "Container ${CTID} wurde nicht angelegt."
 	fi
