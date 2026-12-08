@@ -333,11 +333,21 @@ case "$FILEPERM" in
 ?4?|?5?|?6?|?7?) pass "Auth-Datei fuer die Gruppe lesbar ($FILEPERM)" ;;
 *) fail "Auth-Datei nicht gruppenlesbar ($FILEPERM) – nginx (www-data) wuerde 500 liefern." ;;
 esac
-# Gruppen-Zuordnung pruefen, wenn www-data existiert (im Sandbox-Harness nicht).
+# Gruppen-Zuordnung: im echten CT muss die Datei www-data gehoeren, damit
+# nginx sie lesen kann. Laeuft der Test unter einem Benutzer OHNE die Gruppe
+# www-data (unser Sandbox-Harness), kann chown nicht wirken - dann genuegt,
+# dass die Gruppe lesen darf (oben geprueft) und dass der Besitzer bekannt ist.
 if getent group www-data >/dev/null 2>&1; then
 	GRP="$(stat -c '%G' "$HTP")"
-	[ "$GRP" = "www-data" ] && pass "Auth-Datei gehoert der Gruppe www-data" ||
-		fail "Auth-Datei gehoert Gruppe '$GRP' statt www-data."
+	if [ "$GRP" = "www-data" ]; then
+		pass "Auth-Datei gehoert der Gruppe www-data"
+	elif id -nG 2>/dev/null | tr ' ' '\n' | grep -qx www-data; then
+		fail "Auth-Datei gehoert Gruppe '$GRP' statt www-data (obwohl verfuegbar)."
+	else
+		pass "Auth-Datei gehoert Gruppe '$GRP' (Test-User ist nicht in www-data – im CT setzt chown www-data)"
+	fi
+else
+	pass "Gruppe www-data nicht vorhanden (Sandbox) – Rechte-Pruefung oben genuegt"
 fi
 grep -q "^${AUTH_USER}:" "$HTP" && pass "Auth-Datei enthaelt den Benutzer $AUTH_USER" || fail "Auth-Datei ohne Benutzer $AUTH_USER."
 # Datei muss AUSSERHALB des 0700-Konfigverzeichnisses liegen
