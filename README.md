@@ -179,7 +179,9 @@ Häufige Ursachen:
 
 | Symptom | Ursache / Lösung |
 | --- | --- |
-| `pct create` scheitert mit „unable to parse … volume" | Template-Name falsch aufgelöst – `pveam list local` prüfen (Installer nutzt `grep -oE`, nicht `$NF`). |
+| `pct create` scheitert mit „unable to parse … volume" | Template-Name falsch aufgelöst – `pveam list <storage>` prüfen (Installer nutzt `grep -oE`, nicht `$NF`). |
+| `pct create`: „lvm name 'vztmpl/…' contains illegal characters" | Der Template-Storage war der rootfs-Storage. LVM-Thin/Dir-Rootfs können keine Templates halten – sie liegen auf einem Storage mit Content `vztmpl` (meist `local`). Behoben in v1.0.1: der Installer ermittelt beide Storages getrennt (`pvesm status --content vztmpl`). |
+| Storage wird mit „0.0 GB frei" gemeldet | PVE 9 hängt eine `%`-Spalte an `pvesm status`; ältere Parser lesen sie als Größe. Behoben in v1.0.1 (Parser liest von hinten, `LC_ALL=C`). |
 | Container startet nicht, Status `stopped` | Template-Architektur passt nicht zum Host (arm64 vs. amd64). Der Installer filtert nach Host-Arch; `uname -m` prüfen. |
 | `apt-get update` scheitert an DNS | Der Installer setzt Fallback-Nameserver und prüft 3× in Folge. Host-DNS/Bridge prüfen. |
 | Nach `--update` HTTP 401 im Browser | Der Local-Token wurde neu erzeugt – Passwort erneut aus der Summary übernehmen bzw. `/root/opentakeoff-zugang.txt` im CT lesen. |

@@ -46,7 +46,7 @@ set -Eeuo pipefail
 # ----------------------------------------------------------------- Variablen
 APP_ID="opentakeoff"                # Dienstname, Systemuser, Installer-Dateiname
 APP_TITLE="OpenTakeoff"
-APP_VERSION_INSTALLER="1.0.0"       # Version dieses Installers
+APP_VERSION_INSTALLER="1.0.1"       # Version dieses Installers
 CT_HOSTNAME="opentakeoff"           # Name des Containers
 SERVICE_NAME="opentakeoff"
 
@@ -478,19 +478,48 @@ verify_ct_dns() {
 # Template arch-korrekt waehlen. Python 3.12 kommt per uv dazu -> Debian 13.
 template_pattern() { echo "debian-13-standard[_0-9.-]*_${1}\.tar\.zst"; }
 
+# Storages, die ueberhaupt Templates halten koennen (Content vztmpl).
+# WICHTIG (Live-Fund ProxSmartHome 2026-12-08): der rootfs-Storage ist oft ein
+# LVM-Thin-Pool ("local-lvm"), und der kann KEINE Templates halten -
+# `pct create local-lvm:vztmpl/...` bricht mit
+# "lvm name 'vztmpl/...' contains illegal characters" ab. Templates liegen
+# typischerweise auf einem dir-Storage wie "local".
+template_storages() {
+	local raw
+	raw="$(pvesm status --content vztmpl 2>/dev/null || true)"
+	[ -n "$raw" ] || return 0
+	awk 'NR == 1 { next } NF >= 3 && $3 == "active" { print $1 }' <<<"$raw"
+}
+
+# Erster Storage mit vztmpl-Content; "local" gewinnt, sonst der erste Treffer.
+pick_template_storage() {
+	local list first=""
+	list="$(template_storages)"
+	[ -n "$list" ] || return 1
+	while IFS= read -r st; do
+		[ -n "$st" ] || continue
+		[ -z "$first" ] && first="$st"
+		[ "$st" = "local" ] && { echo "local"; return 0; }
+	done <<<"$list"
+	echo "$first"
+}
+
 find_template() {
-	local arch="$1" pattern name
+	local arch="$1" pattern name st
 	pattern="$(template_pattern "$arch")"
-	# `pveam list` druckt ZWEI Spalten (NAME + SIZE): Dateiname per grep -oE holen,
-	# sonst liefert awk '{print $NF}' "123.93MB" und pct create scheitert.
-	name="$(pveam list local 2>/dev/null | grep -oE "$pattern" | sort -rV | head -n1 || true)"
-	if [ -n "$name" ]; then
-		echo "cache:$name"
-		return 0
-	fi
+	# `pveam list` druckt NAME + SIZE: Dateiname per grep -oE holen, sonst
+	# liefert awk '{print $NF}' "123.93MB" und pct create scheitert.
+	while IFS= read -r st; do
+		[ -n "$st" ] || continue
+		name="$(pveam list "$st" 2>/dev/null | grep -oE "$pattern" | sort -rV | head -n1 || true)"
+		if [ -n "$name" ]; then
+			echo "cache:${st}:${name}"
+			return 0
+		fi
+	done <<<"$(template_storages)"
 	name="$(pveam available 2>/dev/null | grep -oE "$pattern" | sort -rV | head -n1 || true)"
 	if [ -n "$name" ]; then
-		echo "download:$name"
+		echo "download:${name}"
 		return 0
 	fi
 	return 1
@@ -499,61 +528,75 @@ find_template() {
 template_diagnosis() {
 	err "Diagnose:"
 	err "  Host-Architektur: $(uname -m) (Template-Arch: $1)"
+	err "  Storages mit Content vztmpl:"
+	template_storages 2>/dev/null | sed 's/^/    /' >&2 || err "    (keiner!)"
 	err "  pveam available | grep debian-13 :"
 	pveam available 2>/dev/null | grep -i 'debian-13' | head -n 5 >&2 || true
-	err "  pveam list local:"
-	pveam list local 2>/dev/null | head -n 5 >&2 || true
-	err "Bitte pruefen: pveam update; Storage 'local' mit Content 'vztmpl'?"
+	err "Bitte pruefen: pveam update; Storage mit Content 'vztmpl' vorhanden?"
 }
 
 provide_template() {
-	local arch="$1" where name
+	local arch="$1" where name stor tpl_storage
 	# info/ok hier nach stderr: der Aufrufer haengt das Ergebnis an $(...).
 	info "Suche Debian-13-Template fuer $arch ..." >&2
 	pveam update >/dev/null 2>&1 || warn "pveam update fehlgeschlagen – fahre mit dem vorhandenen Katalog fort." >&2
+	tpl_storage="$(pick_template_storage || true)"
+	[ -n "$tpl_storage" ] || {
+		err "Kein Storage mit Content 'vztmpl' gefunden – dort muessen Templates liegen."
+		template_diagnosis "$arch"
+		exit 1
+	}
 	where="$(find_template "$arch" || true)"
-	name="${where#*:}"
-	if [ -z "$where" ]; then
-		# Not-Fallback: direkter Download aus dem Proxmox-Template-Repo.
-		name="debian-13-standard_${arch}.tar.zst"
-		warn "Kein Debian-13-Template in pveam (Arch $arch) – versuche direkten Download von GitHub." >&2
-		mkdir -p /var/lib/vz/template/cache 2>/dev/null || true
-		if ! curl -fsSL --connect-timeout 15 --max-time 300 \
-			"https://github.com/proxmox/container-templates/raw/master/${name}" \
-			-o "/var/lib/vz/template/cache/${name}"; then
-			err "Kein Debian-13-Template fuer $arch verfuegbar (pveam und direkter Download fehlgeschlagen)."
+	[ -n "$where" ] || {
+		err "Kein Debian-13-Template fuer $arch verfuegbar."
+		template_diagnosis "$arch"
+		exit 1
+	}
+	case "$where" in
+	cache:*)
+		stor="$(cut -d: -f2 <<<"$where")"
+		name="$(cut -d: -f3 <<<"$where")"
+		ok "Template bereits im Cache: $name (Storage ${stor})." >&2
+		;;
+	download:*)
+		name="${where#download:}"
+		info "Lade Template aus dem Katalog nach ${tpl_storage}: $name" >&2
+		if ! pveam download "$tpl_storage" "$name"; then
+			err "pveam download ${tpl_storage} $name fehlgeschlagen."
 			template_diagnosis "$arch"
 			exit 1
 		fi
-		ok "Template direkt geladen: $name" >&2
-		echo "$name"
-		return 0
-	fi
-	if [ "${where%%:*}" = "download" ]; then
-		info "Lade Template aus dem Katalog: $name" >&2
-		if ! pveam download local "$name"; then
-			err "pveam download local $name fehlgeschlagen."
-			template_diagnosis "$arch"
-			exit 1
-		fi
-		ok "Template geladen: $name" >&2
-	else
-		ok "Template bereits im Cache: $name" >&2
-	fi
-	echo "$name"
+		ok "Template geladen: $name (Storage ${tpl_storage})." >&2
+		stor="$tpl_storage"
+		;;
+	*)
+		stor="$tpl_storage"
+		name="$where"
+		;;
+	esac
+	# "<storage>:vztmpl/<datei>" – der Aufrufer baut daraus den pct-create-Pfad.
+	echo "${stor}:vztmpl/${name}"
 }
 
 # ----------------------------------------------------------------- Storage-Wahl
 # "Name Typ Verfuegbar(GB)" aller AKTIVEN Storages mit rootfs-Content.
-# `pvesm status` schreibt je nach PVE-Version "157.00 GiB" MIT Leerzeichen
-# (Zahl+Einheit = 2 Felder) oder Bytes -> Available ist IMMER die letzte Spalte
-# (von hinten lesen), sonst zeigt der Index auf "Used" und der Thin-Pool
-# meldet 0 GB frei.
+#
+# `pvesm status`-Formate unterscheiden sich zwischen PVE-Versionen:
+#   PVE 8: "157.00 GiB"  (Zahl + Einheit = 2 Felder)
+#   PVE 9: "157.00 GiB  7.64"  (zusaetzliche %-Spalte am Ende)
+#   alt:   Bytes als eine Zahl
+# Deshalb wird von HINTEN gelesen: die Prozent-Spalte (reine Zahl ohne Einheit
+# direkt nach einer Groesse) wird verworfen, dann Groesse + Einheit gepaart.
+# Live-Fund ProxSmartHome (PVE 9.1): der alte Parser las "7.64" (%) als
+# Available -> "local-lvm (lvmthin, 0.0 GB frei)".
 storage_table() {
 	local raw
 	raw="$(pvesm status --content rootdir 2>/dev/null || true)"
 	[ -n "$raw" ] || return 0
-	awk '
+	# LC_ALL=C: awk muss den Punkt als Dezimaltrenner ausgeben, sonst liefert
+	# ein deutsches Locale "145,0" und `sort -k2,2n` vergleicht das als Text
+	# (dann gewinnt der kleinere Wert) -> falscher Storage.
+	LC_ALL=C awk '
 		function to_gb(v,  u, n) {
 			n = v + 0
 			u = v
@@ -564,13 +607,26 @@ storage_table() {
 			if (u ~ /^M/) return n / 1024
 			if (u ~ /^G/) return n
 			if (u ~ /^T/) return n * 1024
-			if (u ~ /^P/) return n * 1048576
+			if (u ~ /^P/) return n / 1048576
 			return n / 1073741824
 		}
 		NR == 1 { next }
 		NF >= 3 && $3 == "active" {
-			if ($NF ~ /^[KMGTPE]i?B?$/) v = $(NF - 1) $NF   # "157.00" + "GiB"
-			else v = $NF                                     # "157.00GiB" oder Bytes
+			# Von hinten lesen:
+			#  - steht an $(NF-1) eine EINHEIT, ist $NF die Prozent-Spalte (PVE 9)
+			#  - steht an $(NF-1) eine ZAHL und an $NF eine Einheit, ist alles normal
+			nf = NF
+			if ($(NF - 1) ~ /^[KMGTPE]i?B?$/ && $NF ~ /^[0-9]+([.,][0-9]+)?$/) {
+				nf = NF - 1          # "GiB" + "7.64" (%) -> Groesse endet bei NF-1
+			}
+			unit = $nf
+			if (unit ~ /^[KMGTPE]i?B?$/) {          # "157.00" + "GiB"
+				v = $(nf - 1) unit
+			} else {                                 # "157.00GiB" oder reine Bytes
+				v = unit
+				# "%"-Rest einer zusammengeklebten Spalte abschneiden
+				sub(/[^0-9.,KMGTPEiB]+$/, "", v)
+			}
 			printf "%s %s %.1f\n", $1, $2, to_gb(v)
 		}
 	' <<<"$raw"
@@ -579,7 +635,9 @@ storage_table() {
 # Gibt "Name|Typ|VerfuegbarGB" des gewaehlten Storages zurueck.
 choose_storage() {
 	local table="$1"
-	if [ -n "$STORAGE" ]; then
+	# ${STORAGE:-} statt $STORAGE: unter `set -u` wuerde eine nicht gesetzte
+	# Variable das Script ohne Fehlermeldung abbrechen.
+	if [ -n "${STORAGE:-}" ]; then
 		if awk -v w="$STORAGE" '$1 == w { print $1 "|" $2 "|" $3; found = 1 } END { exit !found }' <<<"$table"; then
 			return 0
 		fi
@@ -596,7 +654,9 @@ choose_storage() {
 	# Rangliste: 1 lvmthin · 2 zfspool · 3 lvm · 4 zfs · 5 dir (sonstige) ·
 	# 6 dir "local" (Host-Root-Platte) · 7 sonst. Zu wenig Platz -> hinten an.
 	# Gleicher Rang: groesster freier Platz gewinnt.
-	awk -v need="$DISK" '
+	# LC_ALL=C fuer JEDEN awk/sort-Schritt: sonst kommt "-145,0" heraus und
+	# der Vergleich $3 < need+1 scheitert (Komma statt Punkt).
+	LC_ALL=C awk -v need="$DISK" '
 		function rank(name, type) {
 			if (type == "lvmthin") return 1
 			if (type == "zfspool") return 2
@@ -606,8 +666,10 @@ choose_storage() {
 			if (type == "dir") return 6
 			return 7
 		}
+		NF < 3 { next }                       # Leerzeilen/Header
+		$1 == "Name" { next }                 # Kopfzeile (falls mitgegeben)
 		{ r = rank($1, $2); if ($3 < need + 1) r += 100; printf "%d %.1f %s|%s|%s\n", r, -$3, $1, $2, $3 }
-	' <<<"$table" | sort -k1,1n -k2,2n | awk 'NR == 1 { sub(/^[^ ]+ [^ ]+ /, ""); print }'
+	' <<<"$table" | LC_ALL=C sort -k1,1n -k2,2n | awk 'NR == 1 { sub(/^[^ ]+ [^ ]+ /, ""); print }'
 }
 
 detect_bridge() {
@@ -791,11 +853,14 @@ step_create() {
 	header "Container anlegen"
 	local tpl arch memswap
 	arch="$(host_arch)"
+	# provide_template liefert bereits "<storage>:vztmpl/<datei>" (z. B.
+	# local:vztmpl/debian-13-standard_13.6-1_amd64.tar.zst) - der Template-
+	# Storage muss nicht der rootfs-Storage sein.
 	tpl="$(provide_template "$arch")" || die "Kein passendes Debian-13-Template gefunden."
 	# Swap = min(RAM, 2 GB): Build-Spikes und OCR-Laeufe brauchen Luft.
 	memswap="$((MEMORY > 2048 ? 2048 : MEMORY))"
 	local pct_args=(
-		"$CTID" "$STORAGE:vztmpl/$tpl"
+		"$CTID" "$tpl"
 		--hostname "$CT_HOSTNAME"
 		--cores "$CORES"
 		--memory "$MEMORY"
@@ -816,7 +881,7 @@ step_create() {
 		fi
 	fi
 	info "pct create ${CTID} (${CORES} vCPU, ${MEMORY} MB RAM, ${DISK} GB Disk, ${STORAGE}) ..."
-	pct create "${pct_args[@]}" || die "pct create fehlgeschlagen (Template $tpl, Storage $STORAGE)."
+	pct create "${pct_args[@]}" || die "pct create fehlgeschlagen (Template ${tpl}, rootfs ${STORAGE})."
 	ok "Container ${CTID} angelegt."
 
 	# pct create --start kann bei Spawn-Fehler trotzdem Exit 0 liefern (arm64-Grube):

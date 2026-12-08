@@ -79,6 +79,7 @@ VMID Status Name
 101 stopped gardener
 EOF
 
+# PVE 9.1 (ProxSmartHome): zusaetzliche %-Spalte am Ende.
 cat >"$STATE/pvesm" <<'EOF'
 Name             Type     Status           Total            Used       Available        %
 local            dir      active        100.00 GiB       40.00 GiB       60.00 GiB    40.00
@@ -184,7 +185,13 @@ MOCK
 cat >"$MOCKBIN/pvesm" <<'MOCK'
 #!/bin/bash
 echo "pvesm $*" >>"$MOCK_CALLS"
-[ "$1" = "status" ] && cat "${MOCK_STATE:?}/pvesm"
+state="${MOCK_STATE:?}"
+if [ "$1" = "status" ]; then
+	case " $* " in
+	*" --content vztmpl "*) cat "$state/pvesm-vztmpl" ;;
+	*) cat "$state/pvesm" ;;
+	esac
+fi
 exit 0
 MOCK
 
@@ -291,6 +298,10 @@ reset_state() {
 	: >"$OUT"
 	: >"$STATE/created"; : >"$STATE/started"; : >"$STATE/destroyed"
 	: >"$STATE/pveam-local"
+	cat >"$STATE/pvesm-vztmpl" <<'PVEAM'
+Name             Type     Status           Total            Used       Available        %
+local            dir      active        100.00 GiB       40.00 GiB       60.00 GiB    40.00
+PVEAM
 	printf 'auto vmbr0\niface vmbr0 inet static\n' >"$FIX/interfaces"
 	cat >"$STATE/pctlist" <<'EOF'
 VMID Status Name
@@ -357,7 +368,7 @@ run_installer
 ASSERT "Thin-Pool wird bevorzugt (local-lvm, nicht Host-dir)" "Storage automatisch: local-lvm"
 ASSERT "Container-ID ist die naechste freie" "Neuer Container: 102"
 ASSERT "Hostname ist opentakeoff" "Hostname: opentakeoff"
-CALLED "pct create mit lvmthin-Storage" "pct create 102 local-lvm:vztmpl/debian-13-standard"
+CALLED "pct create mit lvmthin-Storage" "pct create 102 local:vztmpl/debian-13-standard"
 CALLED "rootfs auf demselben Storage" "local-lvm:16"
 CALLED "onboot=1 wird gesetzt" "--onboot 1"
 CALLED "unprivileged" "--unprivileged 1"
@@ -377,7 +388,7 @@ run_installer --id 300 --cores 6 --memory 8192 --disk 32 --storage local --web-p
 CALLED "explizite ID 300" "pct create 300"
 CALLED "explizite Kerne" "--cores 6"
 CALLED "explizites RAM" "--memory 8192"
-CALLED "expliziter Storage" "local:vztmpl/"
+CALLED "expliziter rootfs-Storage" "--rootfs local:32"
 ASSERT "eigener Hostname" "mein-takeoff"
 
 reset_state
@@ -413,11 +424,41 @@ reset_state
 rm -f "$STATE/pveam-local"; : >"$STATE/pveam-local"
 run_installer
 ASSERT "Template wird aus dem Katalog geladen" "Lade Template aus dem Katalog"
-CALLED "pveam download ausgefuehrt" "pveam download local"
+CALLED "pveam download auf den vztmpl-Storage" "pveam download local"
 
 reset_state
 MOCK_ARCH=arm64 run_installer
 ASSERT "arm64-Host waehlt arm64-Template" "_arm64.tar.zst"
+
+printf '\n\033[1m== Regressionen: Template-Storage != rootfs-Storage ==\033[0m\n'
+# Live-Fund ProxSmartHome 2026-12-08 (PVE 9.1.1): pct create bekam
+# "local-lvm:vztmpl/..." -> "lvm name ... contains illegal characters",
+# weil der rootfs-Thin-Pool keine Templates halten kann.
+reset_state
+run_installer
+[ "$RC" = "0" ] && ok "Installation laeuft mit getrenntem Template-Storage" || bad "Installation endet mit $RC"
+CALLED "Template kommt vom vztmpl-Storage (local)" "pct create 102 local:vztmpl/"
+ASSERT_NOT "kein Template-Pfad auf dem rootfs-Pool" "pct create 102 local-lvm:vztmpl"
+CALLED "rootfs liegt auf dem Thin-Pool" "--rootfs local-lvm:16"
+ASSERT "Freiplatz wird korrekt gelesen (PVE 9 %-Spalte)" "145.0 GB frei"
+ASSERT_NOT "kein 0.0-GB-Artefakt" "0.0 GB frei"
+
+# Template-Storage ist NICHT "local", sondern ein anderer dir-Storage.
+reset_state
+cat >"$STATE/pvesm-vztmpl" <<'VZTMPL'
+Name             Type     Status           Total            Used       Available        %
+templates        dir      active        200.00 GiB       10.00 GiB      190.00 GiB     5.00
+VZTMPL
+run_installer
+[ "$RC" = "0" ] && ok "Installation laeuft mit eigenem Template-Storage" || bad "Installation endet mit $RC"
+CALLED "Template vom einzigen vztmpl-Storage" "pct create 102 templates:vztmpl/"
+
+# Gar kein Storage mit vztmpl-Content -> klare Diagnose statt kryptischem pct-Fehler.
+reset_state
+printf 'Name             Type     Status           Total            Used       Available        %%\n' >"$STATE/pvesm-vztmpl"
+run_installer
+[ "$RC" != "0" ] && ok "Fehlender vztmpl-Storage wird erkannt" || bad "Fehlender vztmpl-Storage als Erfolg gemeldet"
+ASSERT "Diagnose nennt den fehlenden Content" "Content 'vztmpl'"
 
 printf '\n\033[1m== Fehlerpfade ==\033[0m\n'
 reset_state
