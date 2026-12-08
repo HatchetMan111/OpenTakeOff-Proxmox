@@ -316,6 +316,10 @@ reset_state() {
 	: >"$OUT"
 	: >"$STATE/created"; : >"$STATE/started"; : >"$STATE/destroyed"
 	: >"$STATE/pveam-local"
+	# Reste frueherer Abschnitte (pveconf-*, /etc/pve-Marker) wuerden sonst
+	# spaetere Faelle falsch positiv machen (Hostname "opentakeoff" gefunden).
+	rm -f "$STATE"/pveconf-* 2>/dev/null || true
+	rm -rf "$PVE_MARKER"/lxc "$PVE_MARKER"/qemu-server 2>/dev/null || true
 	cat >"$STATE/pvesm-vztmpl" <<'PVEAM'
 Name             Type     Status           Total            Used       Available        %
 local            dir      active        100.00 GiB       40.00 GiB       60.00 GiB    40.00

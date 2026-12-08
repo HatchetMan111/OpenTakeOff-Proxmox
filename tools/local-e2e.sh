@@ -311,6 +311,32 @@ check "JS-Bundle ($asset)" "200" "$code"
 code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -u "$AUTH_USER:$AUTH_PASS" "http://127.0.0.1:${WEB_PORT}/api/me")"
 check "API /api/me mit Auth" "200" "$code"
 
+# Regression 2026-12-08: htpasswd lag in einem 0700-Verzeichnis -> nginx als
+# www-data bekam "Permission denied" und lieferte 500, waehrend /api/health
+# (auth_basic off) weiter 200 gab. Hier wird die Datei wie ein Fremd-User
+# geprueft: Verzeichnis muss durchquerbar, Datei fuer die Gruppe lesbar sein.
+HTP=$(sed -n 's|.*auth_basic_user_file[[:space:]]*\([^;]*\);.*|\1|p' "$DEST/etc/nginx/sites-available/opentakeoff.conf" | head -1)
+HTP="${HTP//\$DEST/$DEST}"
+[ -n "$HTP" ] || fail "auth_basic_user_file nicht in der nginx-Config gefunden."
+[ -f "$HTP" ] || fail "Basic-Auth-Datei fehlt: $HTP"
+HTPDIR="$(dirname "$HTP")"
+DIRPERM="$(stat -c '%a' "$HTPDIR")"
+FILEPERM="$(stat -c '%a' "$HTP")"
+case "$DIRPERM" in
+*00) fail "Verzeichnis $HTPDIR ist fuer andere gesperrt ($DIRPERM) – nginx (www-data) kann die Auth-Datei nicht lesen." ;;
+*) pass "Auth-Verzeichnis durchquerbar ($DIRPERM)" ;;
+esac
+case "$FILEPERM" in
+*4|*5|*6|*7) pass "Auth-Datei lesbar fuer Dritte ($FILEPERM)" ;;
+*) fail "Auth-Datei nicht lesbar ($FILEPERM) – nginx wuerde 500 liefern." ;;
+esac
+grep -q "^${AUTH_USER}:" "$HTP" && pass "Auth-Datei enthaelt den Benutzer $AUTH_USER" || fail "Auth-Datei ohne Benutzer $AUTH_USER."
+# Datei muss AUSSERHALB des 0700-Konfigverzeichnisses liegen
+case "$HTP" in
+"$DEST/etc/opentakeoff"/*) fail "Auth-Datei liegt im 0700-Konfigverzeichnis ($HTP)." ;;
+*) pass "Auth-Datei liegt ausserhalb des geschuetzten Konfigverzeichnisses" ;;
+esac
+
 # Schreibender Aufruf mit Browser-typischem Origin -> CSRF-Middleware des Upstreams.
 code="$(curl -s -o "$DEST/create.json" -w '%{http_code}' --max-time 15 -u "$AUTH_USER:$AUTH_PASS" \
 	-H 'Content-Type: application/json' -H "Origin: http://127.0.0.1:${WEB_PORT}" \

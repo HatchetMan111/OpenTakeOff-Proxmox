@@ -62,7 +62,11 @@ FE="$SRC/frontend"
 VENV="$APP_DIR/venv"
 BIN_DIR="$APP_DIR/bin"
 ENV_FILE="$CONFIG_DIR/opentakeoff.env"
-HTPASSWD="$CONFIG_DIR/htpasswd"
+# Basic-Auth-Datei NICHT in $CONFIG_DIR (das ist 0700 root:root, damit die
+# Secrets geschuetzt sind). nginx laeuft als www-data und bekommt beim Lesen
+# "Permission denied" -> HTTP 500 (Live-Fund 2026-12-08, /api/health ging
+# weiter, weil dort auth_basic off steht). Deshalb liegt sie in $NGINX_DIR.
+HTPASSWD="${HTPASSWD:-$NGINX_DIR/opentakeoff.htpasswd}"
 CREDS_FILE="$ROOT_HOME/opentakeoff-zugang.txt"
 NGINX_TEST_LOG="$LOG_DIR/opentakeoff-nginx-test.log"
 SERVICE="opentakeoff"
@@ -510,7 +514,16 @@ step_nginx() {
 	fi
 	chmod 0640 "$HTPASSWD"
 	if [ "$(id -u)" = "0" ]; then
+		# nginx (www-data) muss die Datei lesen koennen; das Verzeichnis
+		# (/etc/nginx) ist 0755, also kein 0700-Problem wie in $CONFIG_DIR.
 		chown root:www-data "$HTPASSWD" 2>/dev/null || chown root:root "$HTPASSWD" 2>/dev/null || true
+	fi
+	# Lese-Selbsttest: wenn die Datei fuer "other" gesperrt und die Gruppe
+	# falsch ist, liefert nginx spaeter 500 - hier sofort pruefen und laut werden.
+	if [ -n "${WEBUI_PASSWORD:-}" ]; then
+		if ! grep -q "^${WEBUI_USER}:" "$HTPASSWD" 2>/dev/null; then
+			die "Basic-Auth-Datei ${HTPASSWD} ist nicht lesbar oder leer – nginx wuerde HTTP 500 liefern."
+		fi
 	fi
 
 	# Zugangsdatei neu schreiben (Passwort nur, wenn bekannt).
@@ -597,12 +610,22 @@ step_verify() {
 	else
 		c_warn "Ohne Anmeldung antwortet die Startseite mit HTTP $code (erwartet 401)."
 	fi
-	# Mit Anmeldung muss die SPA kommen.
+	# Mit Anmeldung muss die SPA kommen. Das ist ein HARTES Kriterium: ein 500
+	# hier heisst, dass die Basic-Auth-Datei fuer www-data nicht lesbar ist
+	# (Live-Fund 2026-12-08, /api/health ging weiter wegen auth_basic off).
 	code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -u "${WEBUI_USER}:${WEBUI_PASSWORD}" "http://127.0.0.1:${PORT}/" 2>/dev/null || true)"
 	if [ "$code" = "200" ]; then
 		c_ok "Anmeldung funktioniert (HTTP 200 auf /)."
 	else
-		c_warn "Anmeldung lieferte HTTP $code (erwartet 200) – Basic-Auth-Datei $HTPASSWD pruefen."
+		c_err "Anmeldung lieferte HTTP ${code:-000} (erwartet 200)."
+		c_err "--- nginx error.log (letzte 10 Zeilen) ---"
+		tail -n 10 "$NGINX_LOG_DIR/opentakeoff.error.log" >&2 2>/dev/null || true
+		c_err "--- Rechte der Basic-Auth-Datei ---"
+		ls -l "$HTPASSWD" >&2 2>/dev/null || c_err "(Datei fehlt: $HTPASSWD)"
+		c_err "--- Rechte des Verzeichnisses ---"
+		ls -ld "$(dirname "$HTPASSWD")" >&2 2>/dev/null || true
+		print_diagnosis
+		die "Weboberflaeche liefert ${code:-000} statt 200 – Basic-Auth/.htaccess-Rechte pruefen."
 	fi
 	systemctl is-active --quiet "$SERVICE" || die "Dienst $SERVICE ist nach der Verifikation nicht aktiv."
 	systemctl is-active --quiet nginx || die "nginx ist nach der Verifikation nicht aktiv."
