@@ -1,0 +1,7 @@
+# Installer-Logs und lokale Testartefakte
+*.log
+/tmp/
+.DS_Store
+
+# Lokale Testumgebung (tools/local-e2e.sh legt sie ausserhalb an, aber zur Sicherheit)
+/opentakeoff-e2e/

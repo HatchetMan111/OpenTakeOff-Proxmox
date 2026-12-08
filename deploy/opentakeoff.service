@@ -1,0 +1,33 @@
+[Unit]
+Description=OpenTakeoff (Takeoff, Kalkulation und Angebote) – lokaler Single-User-Server
+Documentation=https://github.com/Kentucky-ai/opentakeoff
+# Der Wrapper berechnet beim Start die erlaubten Hostnamen (aktuelle LAN-IP)
+# und startet dann den Upstream-Server. Erst nach dem Netz, damit die IP steht.
+After=network-online.target
+Wants=network-online.target
+Before=nginx.service
+
+[Service]
+Type=simple
+User=__APP_USER__
+Group=__APP_USER__
+WorkingDirectory=__APP_DIR__/source/backend
+Environment=APP_DIR=__APP_DIR__
+Environment=BACKEND_PORT=__BACKEND_PORT__
+EnvironmentFile=__CONFIG_DIR__/opentakeoff.env
+ExecStart=__APP_DIR__/bin/start-opentakeoff.sh
+# Upstream beobachtet Signale in einem Watcher-Thread und beendet sich auf das
+# zweite Signal hart (local_server.py). 60 s reichen fuer den geordneten Weg.
+TimeoutStopSec=60
+Restart=always
+RestartSec=5
+
+# Dienst-Haertung. /opt und /var/lib bleiben beschreibbar; /usr, /boot und /etc
+# werden schreibgeschuetzt (die Umgebungsdatei liest systemd als root).
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target
